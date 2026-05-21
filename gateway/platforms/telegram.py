@@ -3614,6 +3614,21 @@ class TelegramAdapter(BasePlatformAdapter):
             logger.warning("[%s] set_message_reaction failed (%s): %s", self.name, emoji, e)
             return False
 
+    async def _clear_reaction(self, chat_id: str, message_id: str) -> bool:
+        """Remove all bot reactions from a Telegram message (pass empty list)."""
+        if not self._bot:
+            return False
+        try:
+            await self._bot.set_message_reaction(
+                chat_id=int(chat_id),
+                message_id=int(message_id),
+                reaction=[],  # empty list = remove all bot reactions
+            )
+            return True
+        except Exception as e:
+            logger.warning("[%s] clear_message_reaction failed: %s", self.name, e)
+            return False
+
     async def on_processing_start(self, event: MessageEvent) -> None:
         """Add an in-progress reaction when message processing begins."""
         if not self._reactions_enabled():
@@ -3624,18 +3639,27 @@ class TelegramAdapter(BasePlatformAdapter):
             await self._set_reaction(chat_id, message_id, "\U0001f440")  # 👀 processing
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
-        """Swap the in-progress reaction for a final success/failure reaction.
+        """Finalise the processing lifecycle reaction.
+
+        Success  → remove the 👀 in-progress reaction (clean slate).
+        Failure  → swap to ⚠️ warning emoji.
+        Cancelled → leave the 👀 as-is (user aborted).
 
         Unlike Discord (additive reactions), Telegram's set_message_reaction
-        replaces all existing reactions in one call — no remove step needed.
+        replaces all existing reactions in one call — passing an empty list
+        removes all bot reactions.
         """
         if not self._reactions_enabled():
             return
         chat_id = getattr(event.source, "chat_id", None)
         message_id = getattr(event, "message_id", None)
-        if chat_id and message_id and outcome != ProcessingOutcome.CANCELLED:
-            await self._set_reaction(
-                chat_id,
-                message_id,
-                "\U0001f44d" if outcome == ProcessingOutcome.SUCCESS else "\U0001f44e",  # 👍 success / 👎 failure
-            )
+        if not (chat_id and message_id):
+            return
+        if outcome == ProcessingOutcome.CANCELLED:
+            return
+        if outcome == ProcessingOutcome.SUCCESS:
+            # Remove the 👀 in-progress reaction — clean finish
+            await self._clear_reaction(chat_id, message_id)
+        else:
+            # Failure → warning emoji
+            await self._set_reaction(chat_id, message_id, "\u26a0\ufe0f")  # ⚠️
